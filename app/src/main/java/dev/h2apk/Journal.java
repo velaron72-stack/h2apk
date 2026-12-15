@@ -13,6 +13,7 @@ final class Journal {
     private final boolean on;
     private final StringBuilder text = new StringBuilder();
     private final long t0 = System.nanoTime();
+    private long last;
 
     Journal(Sink sink) {
         this(sink, true);
@@ -28,8 +29,11 @@ final class Journal {
             return;
         }
         long ms = (System.nanoTime() - t0) / 1000000L;
-        String line = String.format(Locale.ROOT, "[%4d мс] %-8s %s", ms, tag, msg);
+        String line;
         synchronized (this) {
+            long delta = ms - last;
+            last = ms;
+            line = String.format(Locale.ROOT, "[%4d мс +%d] %-8s %s", ms, delta, tag, msg);
             text.append(line).append('\n');
         }
         if (sink != null) {
@@ -49,6 +53,22 @@ final class Journal {
 
     long elapsedMs() {
         return (System.nanoTime() - t0) / 1000000L;
+    }
+
+    static String trace(Throwable t, int frames) {
+        StringBuilder sb = new StringBuilder();
+        int depth = 0;
+        for (Throwable c = t; c != null && depth < 4; c = c.getCause(), depth++) {
+            sb.append(depth == 0 ? "" : "\n  причина: ").append(c.getClass().getName());
+            if (c.getMessage() != null) {
+                sb.append(": ").append(clip(c.getMessage(), 200));
+            }
+            StackTraceElement[] st = c.getStackTrace();
+            for (int i = 0; i < Math.min(frames, st.length); i++) {
+                sb.append("\n    at ").append(st[i]);
+            }
+        }
+        return sb.toString();
     }
 
     static String hex(byte[] d) {
