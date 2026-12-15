@@ -10,6 +10,10 @@ final class Arsc {
     }
 
     static byte[] build(String iconPath) {
+        return build(iconPath, Journal.NONE);
+    }
+
+    static byte[] build(String iconPath, Journal j) {
         byte[] values = Pool.build(Collections.singletonList(iconPath));
         byte[] types = Pool.build(Collections.singletonList("drawable"));
         byte[] keys = Pool.build(Collections.singletonList("i"));
@@ -39,6 +43,13 @@ final class Arsc {
         Bin out = new Bin();
         out.u16(0x0002).u16(12).u32(12L + values.length + pkg.size()).u32(1);
         out.bytes(values).bytes(pkg.toBytes());
-        return out.toBytes();
+        byte[] res = out.toBytes();
+        j.f("arsc", "глобальный пул значений: 1 строка \"%s\", %d байт", iconPath, values.length);
+        j.f("arsc", "пакет id=0x7f имя=\"p\": заголовок 288 байт, пул типов [drawable] %d байт, пул ключей [i] %d байт",
+                types.length, keys.length);
+        j.f("arsc", "TYPE_SPEC id=1 записей=1: %d байт; TYPE id=1 (drawable) конфиг=nodpi: %d байт", spec.size(), type.size());
+        j.f("arsc", "ресурс 0x%08x = drawable/i -> %s (nodpi, строка из пула значений #0)", ICON_ID, iconPath);
+        j.f("arsc", "итого resources.arsc: %d байт", res.length);
+        return res;
     }
 }
