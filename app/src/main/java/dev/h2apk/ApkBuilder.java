@@ -2,6 +2,8 @@ package dev.h2apk;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.util.zip.Adler32;
 import java.util.regex.Pattern;
 
 final class ApkBuilder {
@@ -42,6 +44,10 @@ final class ApkBuilder {
     }
 
     static byte[] manifest(String label, String pkg, String version) throws BuildException {
+        return manifest(label, pkg, version, Journal.NONE);
+    }
+
+    static byte[] manifest(String label, String pkg, String version, Journal j) throws BuildException {
         long code = versionCode(version);
         Axml.E intent = new Axml.E("intent-filter")
                 .add(new Axml.E("action", Axml.A.str("name", 0x01010003, "android.intent.action.MAIN")))
@@ -66,38 +72,123 @@ final class ApkBuilder {
                 .add(new Axml.E("uses-permission",
                         Axml.A.str("name", 0x01010003, "android.permission.INTERNET")))
                 .add(app);
-        return Axml.build(root);
+        return Axml.build(root, j);
+    }
+
+    private static long u32(byte[] b, int o) {
+        return (b[o] & 0xffL) | (b[o + 1] & 0xffL) << 8 | (b[o + 2] & 0xffL) << 16 | (b[o + 3] & 0xffL) << 24;
+    }
+
+    private static void inspectDex(byte[] d, Journal j) throws BuildException {
+        if (d.length < 0x70 || d[0] != 'd' || d[1] != 'e' || d[2] != 'x' || d[3] != '\n') {
+            throw new BuildException("Повреждён шаблон DEX внутри конструктора: неверная сигнатура");
+        }
+        String ver = "" + (char) d[4] + (char) d[5] + (char) d[6];
+        j.f("dex", "сигнатура dex\\n%s\\0, размер файла %d байт (в заголовке %d)", ver, d.length, u32(d, 32));
+        if (u32(d, 32) != d.length) {
+            throw new BuildException("Повреждён шаблон DEX внутри конструктора: размер не совпадает с заголовком");
+        }
+        Adler32 ad = new Adler32();
+        ad.update(d, 12, d.length - 12);
+        long stored = u32(d, 8);
+        j.f("dex", "контрольная сумма Adler-32: в заголовке %08x, вычислена %08x -> %s", stored, ad.getValue(),
+                stored == ad.getValue() ? "совпала" : "НЕ СОВПАЛА");
+        if (stored != ad.getValue()) {
+            throw new BuildException("Повреждён шаблон DEX внутри конструктора: контрольная сумма не совпала");
+        }
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-1");
+            sha.update(d, 32, d.length - 32);
+            byte[] calc = sha.digest();
+            byte[] have = new byte[20];
+            System.arraycopy(d, 12, have, 0, 20);
+            boolean ok = java.util.Arrays.equals(calc, have);
+            j.f("dex", "SHA-1 подпись: %s -> %s", Journal.hex(have), ok ? "совпала" : "НЕ СОВПАЛА");
+            if (!ok) {
+                throw new BuildException("Повреждён шаблон DEX внутри конструктора: SHA-1 не совпал");
+            }
+        } catch (GeneralSecurityException e) {
+            throw new BuildException("SHA-1 недоступен: " + e.getMessage(), e);
+        }
+        j.f("dex", "таблицы: строк %d, типов %d, прототипов %d, полей %d, методов %d, классов %d",
+                u32(d, 56), u32(d, 64), u32(d, 72), u32(d, 80), u32(d, 88), u32(d, 96));
+        j.f("dex", "класс-шаблон %s: Activity с WebView, JS и DOM storage, загрузка file:///android_asset/index.html, кнопка «назад» ходит по истории",
+                "a.a");
+    }
+
+    private static String sha256(byte[] d) throws GeneralSecurityException {
+        return Journal.hex(MessageDigest.getInstance("SHA-256").digest(d));
     }
 
     static byte[] build(String label, String pkg, String version, String html, byte[] icon, byte[] dex,
                         Signer signer) throws BuildException {
+        return build(label, pkg, version, html, icon, dex, signer, Journal.NONE);
+    }
+
+    static byte[] build(String label, String pkg, String version, String html, byte[] icon, byte[] dex,
+                        Signer signer, Journal j) throws BuildException {
         label = label.trim();
         pkg = pkg.trim();
         version = version.trim();
+        j.f("вход", "название \"%s\", пакет %s, версия %s", Journal.clip(label, 60), pkg, version);
+        j.f("вход", "HTML: %d символов, иконка: %d байт, шаблон DEX: %d байт", html.length(),
+                icon == null ? 0 : icon.length, dex == null ? 0 : dex.length);
+        j.f("вход", "minSdk %d (Android 7.0), targetSdk %d, разрешения: INTERNET", MIN_SDK, TARGET_SDK);
         if (label.isEmpty()) {
             throw new BuildException("Введите название приложения");
         }
+        j.d("проверка", "название: не пустое");
         checkPackage(pkg);
+        j.f("проверка", "пакет %s: допустимое имя, сегментов: %d", pkg, pkg.split("\\.").length);
+        long code = versionCode(version);
+        String[] vp = version.split("\\.");
+        j.f("версия", "versionName %s -> versionCode %d (частей в версии: %d; код = major*1e6 + minor*1e3 + patch)", version, code, vp.length);
         if (html.trim().isEmpty()) {
             throw new BuildException("Вставьте HTML-код или импортируйте файл");
         }
+        j.d("проверка", "HTML: не пустой");
         if (icon == null || icon.length == 0) {
             throw new BuildException("Не удалось подготовить иконку");
         }
         if (dex == null || dex.length < 0x70) {
             throw new BuildException("Повреждён шаблон DEX внутри конструктора");
         }
-        byte[] manifest = manifest(label, pkg, version);
-        Zip zip = new Zip();
+        boolean webp = icon.length > 12 && icon[0] == 'R' && icon[1] == 'I' && icon[2] == 'F' && icon[3] == 'F'
+                && icon[8] == 'W' && icon[9] == 'E' && icon[10] == 'B' && icon[11] == 'P';
+        j.f("иконка", "%d байт, контейнер %s, будет записана как res/i и привязана к ресурсу 0x%08x",
+                icon.length, webp ? "RIFF/WebP" : "неизвестный (первые байты " + Journal.hex(icon, 8) + ")", Arsc.ICON_ID);
+        inspectDex(dex, j);
+        String prepared = Html.prepare(html);
+        byte[] htmlBytes = prepared.getBytes(StandardCharsets.UTF_8);
+        if (prepared.equals(html)) {
+            j.f("html", "meta viewport уже есть, текст не менялся: %d байт UTF-8", htmlBytes.length);
+        } else {
+            j.f("html", "meta viewport добавлен (+%d символов): %d байт UTF-8", prepared.length() - html.length(),
+                    htmlBytes.length);
+        }
+        byte[] manifest = manifest(label, pkg, version, j);
+        byte[] arsc = Arsc.build("res/i", j);
+        Zip zip = new Zip(j);
         zip.add("AndroidManifest.xml", manifest, false);
         zip.add("classes.dex", dex, false);
-        zip.add("resources.arsc", Arsc.build("res/i"), true);
+        zip.add("resources.arsc", arsc, true);
         zip.add("res/i", icon, false);
-        zip.add("assets/index.html", Html.prepare(html).getBytes(StandardCharsets.UTF_8), false);
+        zip.add("assets/index.html", htmlBytes, false);
+        byte[] apk;
         try {
-            return V2.sign(zip, signer);
+            apk = V2.sign(zip, signer, j);
         } catch (GeneralSecurityException e) {
             throw new BuildException("Не удалось подписать APK: " + e.getMessage(), e);
         }
+        try {
+            j.f("итог", "APK: %d байт (%.2f КиБ), SHA-256 %s", apk.length, apk.length / 1024.0, sha256(apk));
+        } catch (GeneralSecurityException e) {
+            throw new BuildException("SHA-256 недоступен: " + e.getMessage(), e);
+        }
+        j.f("итог", "состав: манифест %d, DEX %d, ресурсы %d, иконка %d, HTML %d, подпись+каталог %d",
+                manifest.length, dex.length, arsc.length, icon.length, htmlBytes.length,
+                apk.length - zip.body().length);
+        j.f("итог", "сборка завершена за %d мс", j.elapsedMs());
+        return apk;
     }
 }
