@@ -63,17 +63,24 @@ final class Zip {
     }
 
     private static byte[] deflate(byte[] data) {
-        Deflater d = new Deflater(9, true);
-        d.setInput(data);
-        d.finish();
-        Bin out = new Bin();
-        byte[] buf = new byte[8192];
-        while (!d.finished()) {
-            int n = d.deflate(buf);
-            out.bytes(buf, 0, n);
+        byte[] best = null;
+        for (int strategy : new int[] {Deflater.DEFAULT_STRATEGY, Deflater.FILTERED}) {
+            Deflater d = new Deflater(9, true);
+            d.setStrategy(strategy);
+            d.setInput(data);
+            d.finish();
+            Bin out = new Bin();
+            byte[] buf = new byte[8192];
+            while (!d.finished()) {
+                int n = d.deflate(buf);
+                out.bytes(buf, 0, n);
+            }
+            d.end();
+            if (best == null || out.size() < best.length) {
+                best = out.toBytes();
+            }
         }
-        d.end();
-        return out.toBytes();
+        return best;
     }
 
     byte[] body() {
