@@ -18,6 +18,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -37,6 +38,7 @@ public final class MainActivity extends Activity {
     private static final int RQ_PERM = 3;
     private static final int MAX_HTML = 16 * 1024 * 1024;
     private static final int INLINE_HTML = 200000;
+    private static final int PASTE_MIN = 400;
     private static final long MIN_RUN_MS = 1500;
     private static final String APK_MIME = "application/vnd.android.package-archive";
     private static final String LOG_TITLE = "Журнал сборки";
@@ -51,6 +53,10 @@ public final class MainActivity extends Activity {
     private Outlined pkgF;
     private Outlined verF;
     private Outlined htmlF;
+    private LinearLayout htmlSum;
+    private TextView htmlInfo;
+    private Button htmlExpand;
+    private boolean pasted;
     private ImageView iconView;
     private Button buildBtn;
     private Button copyBtn;
@@ -191,6 +197,52 @@ public final class MainActivity extends Activity {
         htmlF = new Outlined(this, "HTML-код", true);
         column.addView(htmlF, Ui.wide(this, 20));
 
+        htmlSum = new LinearLayout(this);
+        htmlSum.setOrientation(LinearLayout.VERTICAL);
+        htmlSum.setPadding(dp(16), dp(12), dp(16), dp(12));
+        htmlSum.setBackground(Ui.outline(this, Ui.OUTLINE, 1, 4));
+        htmlSum.setFocusableInTouchMode(true);
+        htmlSum.setVisibility(View.GONE);
+        TextView sumTitle = Ui.text(this, "HTML-код · свёрнуто", 16, Ui.ON_SURFACE);
+        htmlSum.addView(sumTitle);
+        htmlInfo = Ui.text(this, "", 12, Ui.VARIANT);
+        htmlInfo.setTypeface(Typeface.MONOSPACE);
+        htmlSum.addView(htmlInfo, Ui.wide(this, 4));
+        LinearLayout sumRow = new LinearLayout(this);
+        sumRow.setOrientation(LinearLayout.HORIZONTAL);
+        htmlExpand = Ui.button(this, "Развернуть", Ui.PRIMARY, 1);
+        htmlExpand.setOnClickListener(v -> expandHtml());
+        Button htmlClear = Ui.button(this, "Очистить", Ui.ERROR, 1);
+        htmlClear.setOnClickListener(v -> clearHtml());
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        cp.leftMargin = dp(8);
+        sumRow.addView(htmlExpand, ep);
+        sumRow.addView(htmlClear, cp);
+        htmlSum.addView(sumRow, Ui.wide(this, 8));
+        column.addView(htmlSum, Ui.wide(this, 20));
+
+        htmlF.input().addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (count - before >= PASTE_MIN) {
+                    pasted = true;
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (pasted) {
+                    pasted = false;
+                    htmlF.post(() -> collapseHtml());
+                }
+            }
+        });
+
         Button imp = Ui.button(this, "Импорт из файла", Ui.PRIMARY, 1);
         imp.setOnClickListener(v -> pickFile("*/*", RQ_HTML));
         column.addView(imp, Ui.wide(this, 12));
@@ -221,6 +273,44 @@ public final class MainActivity extends Activity {
         return scroll;
     }
 
+    private void collapseHtml() {
+        String typed = htmlF.text();
+        String s = typed.isEmpty() && pendingHtml != null ? pendingHtml : typed;
+        if (s.isEmpty()) {
+            return;
+        }
+        int lines = 1;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        htmlInfo.setText(String.format(Locale.ROOT, "%d строк · %d символов · %.1f КБ\n%s", lines, s.length(),
+                s.length() / 1024.0, Journal.clip(s.trim(), 60)));
+        htmlExpand.setVisibility(typed.isEmpty() ? View.GONE : View.VISIBLE);
+        htmlSum.setVisibility(View.VISIBLE);
+        htmlSum.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(htmlF.input().getWindowToken(), 0);
+        }
+        htmlF.setVisibility(View.GONE);
+    }
+
+    private void expandHtml() {
+        htmlSum.setVisibility(View.GONE);
+        htmlF.setVisibility(View.VISIBLE);
+        htmlF.input().requestFocus();
+    }
+
+    private void clearHtml() {
+        pendingHtml = null;
+        htmlF.setLabel("HTML-код");
+        htmlF.setText("");
+        htmlSum.setVisibility(View.GONE);
+        htmlF.setVisibility(View.VISIBLE);
+    }
+
     private void copyLog() {
         if (logBuf.length() == 0) {
             return;
@@ -241,6 +331,44 @@ public final class MainActivity extends Activity {
         logBuf.setLength(0);
         logView.setText("");
         logView.setTextColor(Ui.ON_SURFACE);
+    }
+
+    private int iconLevel() {
+        int v = getSharedPreferences("s", MODE_PRIVATE).getInt("ib", 0);
+        return v < 0 || v >= IconFit.NAMES.length ? 0 : v;
+    }
+
+    private void styleLevels(Button[] bs, int sel) {
+        for (int i = 0; i < bs.length; i++) {
+            if (i == sel) {
+                Ui.skin(this, bs[i], Ui.PRIMARY, 2, 0x1F6750A4);
+            } else {
+                Ui.skin(this, bs[i], Ui.VARIANT, 1, 0);
+            }
+        }
+    }
+
+    private View levelRow() {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        final Button[] bs = new Button[IconFit.NAMES.length];
+        for (int i = 0; i < bs.length; i++) {
+            final int k = i;
+            bs[i] = Ui.button(this, IconFit.NAMES[i], Ui.PRIMARY, 1);
+            bs[i].setTextSize(12);
+            bs[i].setPadding(dp(8), 0, dp(8), 0);
+            bs[i].setOnClickListener(v -> {
+                getSharedPreferences("s", MODE_PRIVATE).edit().putInt("ib", k).apply();
+                styleLevels(bs, k);
+            });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) {
+                p.leftMargin = dp(8);
+            }
+            r.addView(bs[i], p);
+        }
+        styleLevels(bs, iconLevel());
+        return r;
     }
 
     private File keyFile() {
@@ -271,16 +399,22 @@ public final class MainActivity extends Activity {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setClipChildren(false);
         l.setPadding(dp(24), dp(8), dp(24), 0);
+        l.addView(Ui.text(this, "Размер иконки в APK", 14, Ui.ON_SURFACE));
+        l.addView(levelRow(), Ui.wide(this, 8));
+        l.addView(Ui.text(this, "Минимум: до 2 КБ, Баланс: до 4 КБ, Качество: 144 px без ограничения. Чем меньше иконка, тем легче готовый APK.", 12, Ui.VARIANT), Ui.wide(this, 8));
+        l.addView(Ui.text(this, "Ключ подписи", 14, Ui.ON_SURFACE), Ui.wide(this, 24));
         TextView info = Ui.text(this, keyInfo(), 12, Ui.ON_SURFACE);
         info.setTypeface(Typeface.MONOSPACE);
-        l.addView(info);
+        l.addView(info, Ui.wide(this, 8));
         Outlined owner = new Outlined(this, "Имя владельца нового ключа", false);
-        l.addView(owner, Ui.wide(this, 24));
+        l.addView(owner, Ui.wide(this, 20));
         l.addView(Ui.text(this, "Новый ключ заменит текущий: приложения, собранные прежним ключом, нельзя будет обновить поверх, их придётся удалить и установить заново.", 12, Ui.VARIANT), Ui.wide(this, 12));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
         show(new AlertDialog.Builder(this)
-                .setTitle("Ключ подписи")
-                .setView(l)
-                .setPositiveButton("Создать новый", (d, w) -> createKey(owner.text()))
+                .setTitle("Настройки")
+                .setView(sv)
+                .setPositiveButton("Создать новый ключ", (d, w) -> createKey(owner.text()))
                 .setNegativeButton("Закрыть", null));
     }
 
@@ -350,6 +484,7 @@ public final class MainActivity extends Activity {
             htmlF.setText("");
             htmlF.setLabel("HTML-код · загружен файл " + raw.length / 1024 + " КБ");
         }
+        collapseHtml();
     }
 
     private void fail(String msg) {
@@ -381,6 +516,7 @@ public final class MainActivity extends Activity {
         logTitle.setText(LOG_TITLE + " · идёт сборка");
         snake.setState(Snake.RUN);
         Journal j = new Journal(line -> runOnUiThread(() -> appendLog(line)));
+        j.f("вход", "источник HTML: %s", typed.isEmpty() && pendingHtml != null ? "импортированный файл" : "поле ввода");
         new Thread(() -> {
             String err = null;
             File out = null;
@@ -397,9 +533,13 @@ public final class MainActivity extends Activity {
             } catch (BuildException e) {
                 err = e.getMessage();
                 j.d("ошибка", err);
+                if (e.getCause() != null) {
+                    j.d("ошибка", Journal.trace(e, 6));
+                }
             } catch (Throwable t) {
                 err = "Сбой сборки: " + describe(t);
-                j.d("ошибка", err + " (" + t.getClass().getName() + ")");
+                j.d("ошибка", err);
+                j.d("ошибка", Journal.trace(t, 8));
             }
             File f = out;
             String e = err;
@@ -444,9 +584,19 @@ public final class MainActivity extends Activity {
             throw new BuildException("Это имя пакета занято самим конструктором, выберите другое");
         }
         j.f("старт", "сборка начата, Android API %d", android.os.Build.VERSION.SDK_INT);
+        j.f("система", "%s %s, Android %s, ABI %s", android.os.Build.MANUFACTURER, android.os.Build.MODEL,
+                android.os.Build.VERSION.RELEASE,
+                android.os.Build.SUPPORTED_ABIS.length > 0 ? android.os.Build.SUPPORTED_ABIS[0] : "?");
+        Runtime rt = Runtime.getRuntime();
+        j.f("память", "куча: занято %d МБ из %d МБ, максимум %d МБ, процессоров %d",
+                (rt.totalMemory() - rt.freeMemory()) >> 20, rt.totalMemory() >> 20, rt.maxMemory() >> 20,
+                rt.availableProcessors());
+        j.f("вход", "исходный HTML: %d символов", html.length());
         j.d("иконка", ic != null ? "источник: выбранный файл, 144×144" : "источник: сгенерирована из первой буквы названия, 144×144");
-        byte[] iconBytes = Icons.encode(ic != null ? ic : Icons.fallback(name));
-        j.f("иконка", "сжатие в WebP (качество 80): %d байт", iconBytes.length);
+        int level = iconLevel();
+        j.f("иконка", "режим сжатия: %s (%s)", IconFit.NAMES[level], IconFit.budgetText(level));
+        IconFit.Result ir = Icons.fit(ic != null ? ic : Icons.fallback(name), IconFit.BUDGET[level], j);
+        j.f("иконка", "выбрано: WebP %dx%d px, качество %d, %d байт", ir.size, ir.size, ir.quality, ir.data.length);
         byte[] dex;
         try (InputStream in = getAssets().open("t")) {
             dex = Io.readAll(in, 1 << 20);
@@ -457,10 +607,11 @@ public final class MainActivity extends Activity {
         Signer sg = Keys.loadOrCreate(kf);
         j.f("ключ", "%s: %s, SHA-256 %s", had ? "используется сохранённый ключ" : "создан новый ключ (первая сборка)",
                 sg.name(), sg.fingerprint());
-        byte[] apk = ApkBuilder.build(name, pkg, ver, html, iconBytes, dex, sg, j);
+        byte[] apk = ApkBuilder.build(name, pkg, ver, html, ir.data, ir.size, dex, sg, j);
         File f = new File(getCacheDir(), Prov.FILE);
         Io.write(f, apk);
-        j.f("файл", "записан %s, %d байт", f.getName(), f.length());
+        j.f("файл", "записан %s, %d байт, путь %s", f.getName(), f.length(), f.getParent());
+        j.f("память", "куча после сборки: занято %d МБ", (rt.totalMemory() - rt.freeMemory()) >> 20);
         return f;
     }
 }
