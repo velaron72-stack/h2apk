@@ -50,6 +50,22 @@ final class Axml {
         static A ref(String name, int id, long v) {
             return new A(name, id, T_REF, null, v);
         }
+
+        String describe() {
+            String idText = id != 0 ? String.format(java.util.Locale.ROOT, "android:%s (0x%08x)", name, id) : name;
+            switch (type) {
+                case T_STR:
+                    return idText + " = string \"" + Journal.clip(str, 60) + "\"";
+                case T_DEC:
+                    return idText + " = int " + num;
+                case T_HEX:
+                    return idText + String.format(java.util.Locale.ROOT, " = hex 0x%x", num);
+                case T_BOOL:
+                    return idText + " = bool " + (num != 0);
+                default:
+                    return idText + String.format(java.util.Locale.ROOT, " = ref @0x%08x", num);
+            }
+        }
     }
 
     static final class E {
@@ -107,7 +123,7 @@ final class Axml {
         }
     }
 
-    private void emit(E e) {
+    private void emit(E e, int depth, Journal j) {
         List<A> sorted = new ArrayList<>(e.attrs);
         sorted.sort(new Comparator<A>() {
             @Override
@@ -119,6 +135,14 @@ final class Axml {
             }
         });
         int n = sorted.size();
+        StringBuilder pad = new StringBuilder();
+        for (int i = 0; i < depth; i++) {
+            pad.append("  ");
+        }
+        j.f("axml", "%s<%s> смещение %d, атрибутов %d", pad, e.name, nodes.size(), n);
+        for (A a : sorted) {
+            j.f("axml", "%s    %s", pad, a.describe());
+        }
         nodes.u16(0x0102).u16(16).u32(36 + 20L * n).u32(1).u32(-1);
         nodes.u32(-1).u32(idx(e.name));
         nodes.u16(20).u16(20).u16(n).u16(0).u16(0).u16(0);
@@ -130,24 +154,40 @@ final class Axml {
             nodes.u32(a.type == T_STR ? idx(a.str) : a.num);
         }
         for (E k : e.kids) {
-            emit(k);
+            emit(k, depth + 1, j);
         }
         nodes.u16(0x0103).u16(16).u32(24).u32(1).u32(-1).u32(-1).u32(idx(e.name));
     }
 
     static byte[] build(E root) {
+        return build(root, Journal.NONE);
+    }
+
+    static byte[] build(E root, Journal j) {
         Axml x = new Axml();
         TreeMap<Integer, String> ids = new TreeMap<>();
         x.collect(root, ids);
+        j.f("axml", "карта ресурсов: %d системных атрибутов android:*", ids.size());
+        for (java.util.Map.Entry<Integer, String> en : ids.entrySet()) {
+            j.f("axml", "  0x%08x -> %s", en.getKey(), en.getValue());
+        }
         for (String name : ids.values()) {
             x.idx(name);
         }
         x.idx("android");
         x.idx(NS);
         x.register(root);
+        j.f("axml", "пул строк: %d шт. (первые %d — имена атрибутов с ресурсными id, порядок обязателен)",
+                x.index.size(), ids.size());
+        int i = 0;
+        for (String s : x.index.keySet()) {
+            j.f("axml", "  #%d \"%s\"", i++, Journal.clip(s, 70));
+        }
         x.nodes.u16(0x0100).u16(16).u32(24).u32(1).u32(-1).u32(x.idx("android")).u32(x.idx(NS));
-        x.emit(root);
+        j.f("axml", "узел START_NAMESPACE: префикс android -> %s", NS);
+        x.emit(root, 0, j);
         x.nodes.u16(0x0101).u16(16).u32(24).u32(1).u32(-1).u32(x.idx("android")).u32(x.idx(NS));
+        j.d("axml", "узел END_NAMESPACE");
         byte[] pool = Pool.build(new ArrayList<>(x.index.keySet()));
         Bin map = new Bin();
         map.u16(0x0180).u16(8).u32(8 + 4L * ids.size());
@@ -158,6 +198,9 @@ final class Axml {
         Bin out = new Bin();
         out.u16(0x0003).u16(8).u32(8L + pool.length + map.size() + nb.length);
         out.bytes(pool).bytes(map.toBytes()).bytes(nb);
-        return out.toBytes();
+        byte[] res = out.toBytes();
+        j.f("axml", "чанки: заголовок 8 + пул строк %d + карта ресурсов %d + узлы %d = %d байт (бинарный AXML, UTF-16)",
+                pool.length, map.size(), nb.length, res.length);
+        return res;
     }
 }
