@@ -47,16 +47,22 @@ final class Ui {
         b.setText(text);
         b.setAllCaps(false);
         b.setTextSize(14);
-        b.setTextColor(color);
         b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         b.setStateListAnimator(null);
         b.setMinHeight(dp(c, 48));
         b.setMinimumHeight(dp(c, 48));
         b.setPadding(dp(c, 24), 0, dp(c, 24), 0);
+        skin(c, b, color, strokeDp, Color.TRANSPARENT);
+        return b;
+    }
+
+    static void skin(Context c, Button b, int color, float strokeDp, int fill) {
+        b.setTextColor(color);
+        GradientDrawable shape = outline(c, color, strokeDp, 100);
+        shape.setColor(fill);
         GradientDrawable mask = fill(c, Color.BLACK, 100);
         ColorStateList ripple = ColorStateList.valueOf((color & 0x00FFFFFF) | 0x22000000);
-        b.setBackground(new RippleDrawable(ripple, outline(c, color, strokeDp, 100), mask));
-        return b;
+        b.setBackground(new RippleDrawable(ripple, shape, mask));
     }
 
     static TextView text(Context c, String s, float sp, int color) {
