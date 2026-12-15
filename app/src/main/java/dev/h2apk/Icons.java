@@ -71,13 +71,20 @@ final class Icons {
         return Bitmap.createScaledBitmap(sq, SIZE, SIZE, true);
     }
 
-    static byte[] encode(Bitmap b) throws BuildException {
-        ByteArrayOutputStream o = new ByteArrayOutputStream();
-        Bitmap.CompressFormat f = Build.VERSION.SDK_INT >= 30
-                ? Bitmap.CompressFormat.WEBP_LOSSY : Bitmap.CompressFormat.WEBP;
-        if (!b.compress(f, 80, o)) {
-            throw new BuildException("Не удалось сжать иконку");
-        }
-        return o.toByteArray();
+    static IconFit.Result fit(Bitmap src, int budget, Journal j) throws BuildException {
+        return IconFit.fit((size, quality) -> {
+            Bitmap b = size == src.getWidth() ? src : Bitmap.createScaledBitmap(src, size, size, true);
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            Bitmap.CompressFormat f = Build.VERSION.SDK_INT >= 30
+                    ? Bitmap.CompressFormat.WEBP_LOSSY : Bitmap.CompressFormat.WEBP;
+            boolean ok = b.compress(f, quality, o);
+            if (b != src) {
+                b.recycle();
+            }
+            if (!ok) {
+                throw new BuildException("Не удалось сжать иконку");
+            }
+            return o.toByteArray();
+        }, budget, j);
     }
 }
