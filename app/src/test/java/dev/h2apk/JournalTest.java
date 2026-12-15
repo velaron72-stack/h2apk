@@ -59,6 +59,32 @@ public class JournalTest {
     }
 
     @Test
+    public void htmlAnalysisAndTimings() throws Exception {
+        Journal j = new Journal(null);
+        String html = "<!DOCTYPE html><html><head><title>Тест</title><script>1</script></head><body>"
+                + "<img src=\"https://example.com/a.png\"><canvas></canvas>\nпривет</body></html>";
+        ApkBuilder.build("A", "com.a.b", "1", html, icon(), dex(), Signer.create("H2APK"), j);
+        String text = j.text();
+        for (String part : new String[] {"строк 2", "не-ASCII символов 10", "doctype: есть", "<title>: \"Тест\"", "script 1",
+            "canvas 1", "внешних http(s)-адресов: 1", "example.com", "время по этапам", "манифест", "+"}) {
+            assertTrue(part, text.contains(part));
+        }
+        Journal k = new Journal(null);
+        ApkBuilder.build("A", "com.a.b", "1", "<p>x</p>", icon(), dex(), Signer.create("H2APK"), k);
+        assertTrue(k.text().contains("предупреждение: нет <!DOCTYPE html>"));
+        assertTrue(k.text().contains("внешних http(s)-адресов нет"));
+    }
+
+    @Test
+    public void traceListsCauses() {
+        Throwable t = new RuntimeException("верх", new IllegalStateException("корень"));
+        String s = Journal.trace(t, 2);
+        assertTrue(s.contains("java.lang.RuntimeException: верх"));
+        assertTrue(s.contains("причина: java.lang.IllegalStateException: корень"));
+        assertTrue(s.contains("    at "));
+    }
+
+    @Test
     public void noneJournalStaysEmpty() throws Exception {
         Journal.NONE.d("x", "y");
         Journal.NONE.f("x", "%d", 1);
