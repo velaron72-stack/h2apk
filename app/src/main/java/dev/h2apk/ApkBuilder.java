@@ -3,8 +3,12 @@ package dev.h2apk;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.util.zip.Adler32;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.Adler32;
 
 final class ApkBuilder {
     static final int MIN_SDK = 24;
@@ -12,6 +16,18 @@ final class ApkBuilder {
     static final String ACTIVITY = "a.a";
     private static final Pattern PKG = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final Pattern VER = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){0,2}");
+
+    private static final int FL = Pattern.CASE_INSENSITIVE;
+    private static final Pattern DOCTYPE = Pattern.compile("<!doctype\\s+html", FL);
+    private static final Pattern TITLE = Pattern.compile("<title[^>]*>([^<]{0,200})</title>", FL);
+    private static final Pattern SCRIPT = Pattern.compile("<script\\b", FL);
+    private static final Pattern STYLE = Pattern.compile("<style\\b", FL);
+    private static final Pattern LINK = Pattern.compile("<link\\b", FL);
+    private static final Pattern IMG = Pattern.compile("<img\\b", FL);
+    private static final Pattern IFRAME = Pattern.compile("<iframe\\b", FL);
+    private static final Pattern CANVAS = Pattern.compile("<canvas\\b", FL);
+    private static final Pattern FORM = Pattern.compile("<form\\b", FL);
+    private static final Pattern URL = Pattern.compile("https?://([A-Za-z0-9.-]+)");
 
     private ApkBuilder() {
     }
@@ -116,6 +132,73 @@ final class ApkBuilder {
                 "a.a");
     }
 
+    private static int count(String s, Pattern p) {
+        Matcher m = p.matcher(s);
+        int n = 0;
+        while (m.find()) {
+            n++;
+        }
+        return n;
+    }
+
+    private static void inspectHtml(String h, byte[] bytes, Journal j) {
+        int lines = 1;
+        int nonAscii = 0;
+        int longest = 0;
+        int cur = 0;
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (c == '\n') {
+                lines++;
+                longest = Math.max(longest, cur);
+                cur = 0;
+            } else {
+                cur++;
+            }
+            if (c > 127) {
+                nonAscii++;
+            }
+        }
+        longest = Math.max(longest, cur);
+        j.f("html", "строк %d, самая длинная %d символов, не-ASCII символов %d, символов всего %d, байт UTF-8 %d",
+                lines, longest, nonAscii, h.length(), bytes.length);
+        try {
+            j.f("html", "SHA-256 содержимого: %s", sha256(bytes));
+        } catch (GeneralSecurityException e) {
+            j.d("html", "SHA-256 недоступен: " + e.getMessage());
+        }
+        j.f("html", "начало: %s", Journal.clip(h.trim(), 80));
+        String head = h.length() > 65536 ? h.substring(0, 65536) : h;
+        boolean doctype = DOCTYPE.matcher(head).find();
+        Matcher t = TITLE.matcher(head);
+        j.f("html", "doctype: %s, charset: %s, <title>: %s", doctype ? "есть" : "нет",
+                head.toLowerCase(Locale.ROOT).contains("charset") ? "указан" : "не указан",
+                t.find() ? "\"" + Journal.clip(t.group(1).trim(), 60) + "\"" : "нет");
+        j.f("html", "теги: script %d, style %d, link %d, img %d, iframe %d, canvas %d, form %d",
+                count(h, SCRIPT), count(h, STYLE), count(h, LINK), count(h, IMG), count(h, IFRAME),
+                count(h, CANVAS), count(h, FORM));
+        Set<String> hosts = new LinkedHashSet<>();
+        int urls = 0;
+        Matcher u = URL.matcher(h);
+        while (u.find()) {
+            urls++;
+            if (hosts.size() < 6) {
+                hosts.add(u.group(1));
+            }
+        }
+        if (urls == 0) {
+            j.d("html", "внешних http(s)-адресов нет: приложение работает офлайн");
+        } else {
+            j.f("html", "внешних http(s)-адресов: %d, первые хосты: %s (нужен INTERNET, он выдан)", urls, hosts);
+        }
+        if (!doctype) {
+            j.d("html", "предупреждение: нет <!DOCTYPE html>, WebView откроет страницу в режиме совместимости");
+        }
+        if (bytes.length > 1 << 20) {
+            j.f("html", "предупреждение: HTML %d КБ, APK получится крупным", bytes.length / 1024);
+        }
+    }
+
     private static String sha256(byte[] d) throws GeneralSecurityException {
         return Journal.hex(MessageDigest.getInstance("SHA-256").digest(d));
     }
@@ -126,6 +209,11 @@ final class ApkBuilder {
     }
 
     static byte[] build(String label, String pkg, String version, String html, byte[] icon, byte[] dex,
+                        Signer signer, Journal j) throws BuildException {
+        return build(label, pkg, version, html, icon, 144, dex, signer, j);
+    }
+
+    static byte[] build(String label, String pkg, String version, String html, byte[] icon, int iconPx, byte[] dex,
                         Signer signer, Journal j) throws BuildException {
         label = label.trim();
         pkg = pkg.trim();
@@ -157,17 +245,27 @@ final class ApkBuilder {
                 && icon[8] == 'W' && icon[9] == 'E' && icon[10] == 'B' && icon[11] == 'P';
         j.f("иконка", "%d байт, контейнер %s, будет записана как res/i и привязана к ресурсу 0x%08x",
                 icon.length, webp ? "RIFF/WebP" : "неизвестный (первые байты " + Journal.hex(icon, 8) + ")", Arsc.ICON_ID);
+        long tCheck = j.elapsedMs();
         inspectDex(dex, j);
+        long tDex = j.elapsedMs();
         String prepared = Html.prepare(html);
         byte[] htmlBytes = prepared.getBytes(StandardCharsets.UTF_8);
+        inspectHtml(prepared, htmlBytes, j);
         if (prepared.equals(html)) {
             j.f("html", "meta viewport уже есть, текст не менялся: %d байт UTF-8", htmlBytes.length);
         } else {
             j.f("html", "meta viewport добавлен (+%d символов): %d байт UTF-8", prepared.length() - html.length(),
                     htmlBytes.length);
         }
+        long tHtml = j.elapsedMs();
         byte[] manifest = manifest(label, pkg, version, j);
-        byte[] arsc = Arsc.build("res/i", j);
+        long tManifest = j.elapsedMs();
+        j.f("манифест", "готов: %d байт, начало %s", manifest.length, Journal.hex(manifest, 16));
+        int density = Math.max(1, Math.min(0xfffe, Math.round(iconPx * 160f / 48f)));
+        j.f("иконка", "%dx%d px при 48 dp -> плотность ресурса %d dpi (система сама масштабирует под экран)",
+                iconPx, iconPx, density);
+        byte[] arsc = Arsc.build("res/i", density, j);
+        long tArsc = j.elapsedMs();
         Zip zip = new Zip(j);
         zip.add("AndroidManifest.xml", manifest, false);
         zip.add("classes.dex", dex, false);
@@ -188,7 +286,13 @@ final class ApkBuilder {
         j.f("итог", "состав: манифест %d, DEX %d, ресурсы %d, иконка %d, HTML %d, подпись+каталог %d",
                 manifest.length, dex.length, arsc.length, icon.length, htmlBytes.length,
                 apk.length - zip.body().length);
-        j.f("итог", "сборка завершена за %d мс", j.elapsedMs());
+        j.f("итог", "доля иконки в APK: %.0f%%, доля HTML: %.0f%%, фиксированная часть (манифест, DEX, ресурсы, ZIP, подпись): %d байт",
+                100.0 * icon.length / apk.length, 100.0 * htmlBytes.length / apk.length,
+                apk.length - icon.length - htmlBytes.length);
+        long tEnd = j.elapsedMs();
+        j.f("итог", "время по этапам, мс: проверка %d, DEX %d, HTML %d, манифест %d, ресурсы %d, ZIP+подпись %d",
+                tCheck, tDex - tCheck, tHtml - tDex, tManifest - tHtml, tArsc - tManifest, tEnd - tArsc);
+        j.f("итог", "сборка завершена за %d мс", tEnd);
         return apk;
     }
 }
