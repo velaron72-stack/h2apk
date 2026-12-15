@@ -7,7 +7,16 @@ import java.util.zip.Deflater;
 final class Zip {
     private final Bin body = new Bin();
     private final Bin cd = new Bin();
+    private final Journal j;
     private int count;
+
+    Zip() {
+        this(Journal.NONE);
+    }
+
+    Zip(Journal j) {
+        this.j = j;
+    }
 
     void add(String name, byte[] data, boolean aligned) {
         byte[] nm = name.getBytes(StandardCharsets.UTF_8);
@@ -38,7 +47,14 @@ final class Zip {
                 body.u8(0);
             }
         }
+        int dataOff = body.size();
         body.bytes(comp);
+        j.f("zip", "запись #%d %s: %s, %d -> %d байт%s, CRC32 %08x",
+                count + 1, name, method == 8 ? "deflate(9)" : "stored", data.length, comp.length,
+                method == 8 ? String.format(java.util.Locale.ROOT, " (%.1f%%)", 100.0 * comp.length / Math.max(1, data.length)) : "",
+                crc.getValue());
+        j.f("zip", "  локальный заголовок на смещении %d, имя %d байт, extra %d байт%s, данные на смещении %d (mod 4 = %d)",
+                off, nm.length, extra, aligned ? " (выравнивание по 4 для mmap)" : "", dataOff, dataOff % 4);
         cd.u32(0x02014b50L).u16(20).u16(needed).u16(0).u16(method).u16(0).u16(0x5021);
         cd.u32(crc.getValue()).u32(comp.length).u32(data.length).u16(nm.length);
         cd.u16(0).u16(0).u16(0).u16(0).u32(0).u32(off);
